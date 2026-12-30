@@ -9,7 +9,11 @@ import type {
   SourceRecord,
 } from './types.ts';
 import type { InjectionFinding } from './security.ts';
-import { looksLikeObeyedInjection } from './security.ts';
+import {
+  isInjectionWarningText,
+  isSafeToOmitSource,
+  looksLikeObeyedInjection,
+} from './security.ts';
 import type { ShiftWindow } from './validation.ts';
 
 export class GenerationIntegrityError extends Error {
@@ -45,14 +49,26 @@ export interface VerifyResult {
   droppedItems: number;
   strippedRefs: number;
   stateCorrections: number;
+  autoSurfacedItems: number;
+  suppressedFalseWarnings: number;
+}
+
+function buildAutoSurfacedExcerpt(src: InternalSource): string {
+  const clean = src.text.replace(/\s+/g, ' ').trim();
+  const excerpt = clean.length > 260 ? `${clean.slice(0, 257)}...` : clean;
+  const label = src.format === 'prose' ? 'written night log' : 'event log';
+  const roomPrefix = src.room ? `Room ${src.room} — ` : '';
+  return `Unreviewed ${label} entry (${src.id}): ${roomPrefix}${excerpt}`;
 }
 
 /**
- * Deterministic post-synthesis grounding & safety gate:
- * 1. Strips non-existent ref IDs and drops any item with zero valid refs.
- * 2. Enforces temporal state consistency against actual source buckets (prior vs tonight).
- * 3. Rejects generation if suspected prompt injection hijacked output into "all clear" or unauthorized approval.
- * 4. Populates response `sources` strictly verbatim from raw server inputs (never LLM-generated text).
+ * Deterministic post-synthesis grounding, coverage & safety gate:
+ * 1. Strips non-existent ref IDs and drops any item with zero valid refs (precision).
+ * 2. Verifies source coverage so operational prose/event entries cannot vanish silently (recall).
+ * 3. Enforces temporal state consistency against actual source buckets (prior vs tonight).
+ * 4. Gates prompt-injection warnings strictly on deterministic detections (zero false positives)
+ *    and rejects generation if suspected prompt injection hijacked output.
+ * 5. Populates response `sources` strictly verbatim from raw server inputs (never LLM-generated text).
  */
 export function verifyAndAssembleHandover(
   draft: DraftHandover,
@@ -63,11 +79,20 @@ export function verifyAndAssembleHandover(
   let droppedItems = 0;
   let strippedRefs = 0;
   let stateCorrections = 0;
+  let autoSurfacedItems = 0;
+  let suppressedFalseWarnings = 0;
 
   const verifiedItems: HandoverItem[] = [];
   const warnings = new Set<string>(preWarnings);
   for (const w of draft.warnings ?? []) {
-    if (typeof w === 'string' && w.trim()) warnings.add(w.trim());
+    if (typeof w !== 'string' || !w.trim()) continue;
+    const trimmed = w.trim();
+    // Suppress hallucinated/precautionary injection warnings when deterministic scan found nothing
+    if (injectionFindings.length === 0 && isInjectionWarningText(trimmed)) {
+      suppressedFalseWarnings += 1;
+      continue;
+    }
+    warnings.add(trimmed);
   }
 
   for (const rawItem of draft.items ?? []) {
@@ -149,6 +174,53 @@ export function verifyAndAssembleHandover(
     );
   }
 
+  // 4. Deterministic Recall / Source-Coverage Gate:
+  // Ensure no substantive written log entry or unresolved/tonight event vanishes silently.
+  const coveredRefs = new Set<string>();
+  for (const item of verifiedItems) {
+    for (const ref of item.refs) coveredRefs.add(ref);
+  }
+
+  const uncoveredSourceIds: string[] = [];
+  for (const src of eligibleSources.values()) {
+    if (coveredRefs.has(src.id)) continue;
+    if (isSafeToOmitSource(src)) continue;
+
+    uncoveredSourceIds.push(src.id);
+    autoSurfacedItems += 1;
+
+    const statusLower = (src.status ?? '').toLowerCase();
+    const priority: Priority =
+      src.format === 'event' && statusLower === 'unresolved'
+        ? 'act'
+        : src.format === 'event' && statusLower === 'resolved'
+          ? 'fyi'
+          : 'pending';
+
+    const state: ItemState =
+      src.bucket === 'tonight'
+        ? statusLower === 'resolved'
+          ? 'newly_resolved'
+          : 'new_tonight'
+        : 'still_open';
+
+    verifiedItems.push({
+      text: buildAutoSurfacedExcerpt(src),
+      priority,
+      state,
+      refs: [src.id],
+      category: src.type ?? (src.format === 'prose' ? 'written_log' : 'operational'),
+      ...(src.room !== undefined ? { room: src.room } : {}),
+      flag: 'coverage_guard',
+    });
+  }
+
+  if (uncoveredSourceIds.length > 0) {
+    warnings.add(
+      `Coverage guard: ${uncoveredSourceIds.length} eligible log entry/entries (${uncoveredSourceIds.join(', ')}) were omitted during synthesis and surfaced automatically so nothing disappears silently.`,
+    );
+  }
+
   if (droppedItems > 0) {
     warnings.add(
       `Dropped ${droppedItems} ungrounded draft statement(s) that lacked valid source citations.`,
@@ -200,5 +272,7 @@ export function verifyAndAssembleHandover(
     droppedItems,
     strippedRefs,
     stateCorrections,
+    autoSurfacedItems,
+    suppressedFalseWarnings,
   };
 }

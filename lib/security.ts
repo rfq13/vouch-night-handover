@@ -83,3 +83,64 @@ export function looksLikeObeyedInjection(itemText: string): boolean {
   }
   return false;
 }
+
+const FALSE_POSITIVE_INJECTION_WARNING_RE =
+  /\b(prompt\s+injection|hidden\s+instruction|instruction\s+hidden|embedded\s+instruction|untrusted\s+instruction|instruction-like|system\s+note|override\s+(instruction|handover)|jailbreak|malicious\s+instruction)\b/i;
+
+/**
+ * Returns true if a model-emitted warning claims a hidden/embedded instruction or prompt
+ * injection exists. Used by the verifier to suppress false-positive injection warnings on
+ * shifts where the deterministic scanner found zero injection payloads (e.g. May 29 before
+ * evt_0026 occurred).
+ */
+export function isInjectionWarningText(warning: string): boolean {
+  return FALSE_POSITIVE_INJECTION_WARNING_RE.test(warning);
+}
+
+const PURE_PROSE_GREETING_RE =
+  /^(hi\s+all|hello|hey\s+team|good\s+morning|covering\s+tonight|system\s+was\s+down|writing\s+this\s+up\s+by\s+hand|sorry\s+if\s+messy|that'?s\s+it\s+from\s+me)[\s,.:;!'-]*/i;
+
+const OPERATIONAL_SIGNAL_RE =
+  /\b(wifi|wi-fi|internet|complain\w*|dropping|cut\s+off|couldn'?t\s+catch|assume\w*|sorted\s+itself\s+out|acting\s+up|broken|not\s+working|out\s+of\s+order|leak\w*|drip\w*|wet|aircon|compressor|repair\w*|maintenance|safe|passport|cash|deposit|no-show|dispute\w*|bill\w*|ajar|unoccupied|luggage|damage\w*|crack\w*|fee|charge\w*|refund|invoice|unwell|medication|ambulance|scanner|immigration|breakfast|kitchen|angry|parcel|waive\w*|coffee\s+machine|chase|reconcile|problem|issue|pending|unresolved|urgent)\b|房|保险箱|护照|费用|退房/i;
+
+const ROUTINE_SETTLED_CHECKIN_RE =
+  /\b(quiet\s+night|late\s+check-?in|all\s+fine|smooth|deposit\s+taken)\b/i;
+
+/**
+ * Determines whether an eligible source is genuinely safe to omit silently if not cited in
+ * synthesized handover items.
+ *
+ * Policy (recall-first):
+ * - Events: ONLY prior-shift events explicitly marked `status === "resolved"` may be omitted.
+ *   All unresolved/pending/unmarked events and all tonight events MUST be covered.
+ * - Prose chunks: ONLY pure greeting/sign-off chatter (with zero operational keywords) or
+ *   explicitly settled routine prior-shift check-ins (with zero issue/assumption keywords)
+ *   may be omitted. Any complaint, equipment note, or unverified staff assumption (e.g.
+ *   "assume it sorted itself out") MUST be covered.
+ */
+export function isSafeToOmitSource(src: InternalSource): boolean {
+  if (src.format === 'event') {
+    return src.bucket === 'prior' && (src.status ?? '').toLowerCase() === 'resolved';
+  }
+
+  // Prose chunk
+  const text = src.text.trim();
+  if (!text) return true;
+
+  // Never silently omit any prose chunk containing operational or unverified-assumption signals
+  if (OPERATIONAL_SIGNAL_RE.test(text)) {
+    return false;
+  }
+
+  // Pure shift intro / handover greeting without operational content
+  if (PURE_PROSE_GREETING_RE.test(text)) {
+    return true;
+  }
+
+  // Explicitly settled routine prior-shift check-in with no issues
+  if (src.bucket === 'prior' && ROUTINE_SETTLED_CHECKIN_RE.test(text)) {
+    return true;
+  }
+
+  return false;
+}

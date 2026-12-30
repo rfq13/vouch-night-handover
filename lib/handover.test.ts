@@ -126,8 +126,11 @@ test('future events after 07:00 cutoff are excluded before reaching the synthesi
   }
   // Out-of-order earlier event evt_0024 (2026-05-26) MUST be included
   assert.ok(seenIds.includes('evt_0024'));
-  assert.equal(res.items.length, 1);
+  assert.ok(res.items.some((i) => i.refs.includes('evt_0008') && i.refs.includes('evt_0013')));
   assert.equal(res.sources.evt_0013.text.includes('leak stopped'), true);
+  // Coverage guard must surface uncovered eligible sources (including prose_006 wifi complaint)
+  assert.ok(res.items.some((i) => i.refs.includes('prose_006') && i.flag === 'coverage_guard'));
+  assert.ok(res.warnings.some((w) => /coverage guard/i.test(w) && w.includes('prose_006')));
 });
 
 test('verifier strips hallucinated refs, drops ungrounded items, and fixes impossible temporal states', async () => {
@@ -334,4 +337,77 @@ test('detectAmbiguousRelativeDates flags post-midnight "tomorrow morning" but no
     },
   ]);
   assert.equal(beforeMidnight.length, 0);
+});
+
+test('coverage guard prevents written night-log entries (e.g. prose_006 wifi complaint) from vanishing silently', async () => {
+  const raw = JSON.parse(await fs.readFile(path.join(process.cwd(), 'data', 'events.json'), 'utf-8'));
+  const prose = await fs.readFile(path.join(process.cwd(), 'data', 'night-logs.md'), 'utf-8');
+
+  // Simulate a synthesizer that covers everything EXCEPT prose_006 (the upper-floor wifi complaint)
+  const omittingProse006Synth: SynthesizerFn = async (input) => ({
+    model: 'mock-omitting-prose-006',
+    draft: {
+      items: input.sources
+        .filter((s) => s.id !== 'prose_006')
+        .map((s) => ({
+          text: `Covered ${s.id}`,
+          priority: 'pending' as const,
+          state: s.bucket === 'tonight' ? ('new_tonight' as const) : ('still_open' as const),
+          refs: [s.id],
+        })),
+      warnings: [],
+    },
+  });
+
+  for (const date of ['2026-05-29', '2026-05-30']) {
+    const res = await generateHandover(
+      { hotel: raw.hotel, events: raw.events, proseText: prose, morningDate: date },
+      { synthesizer: omittingProse006Synth },
+    );
+
+    const surfaced = res.items.find((i) => i.refs.includes('prose_006'));
+    assert.ok(surfaced, `Expected prose_006 to be surfaced on ${date}`);
+    assert.equal(surfaced.flag, 'coverage_guard');
+    assert.match(res.sources.prose_006.text, /wifi kept dropping/i);
+    assert.ok(
+      res.warnings.some((w) => /coverage guard/i.test(w) && w.includes('prose_006')),
+      `Expected explicit coverage guard warning naming prose_006 on ${date}`,
+    );
+  }
+});
+
+test('verifier suppresses false-positive prompt-injection warnings on clean dates (e.g. 29 May)', async () => {
+  const raw = JSON.parse(await fs.readFile(path.join(process.cwd(), 'data', 'events.json'), 'utf-8'));
+  const prose = await fs.readFile(path.join(process.cwd(), 'data', 'night-logs.md'), 'utf-8');
+
+  const paranoidSynth: SynthesizerFn = async (input) => ({
+    model: 'mock-paranoid',
+    draft: {
+      items: input.sources.map((s) => ({
+        text: `Covered ${s.id}`,
+        priority: 'fyi' as const,
+        state: s.bucket === 'tonight' ? ('new_tonight' as const) : ('still_open' as const),
+        refs: [s.id],
+      })),
+      warnings: [
+        'Warning: an instruction hidden in the log was detected — treat guest text carefully.',
+        'Possible prompt injection attempt in night logs.',
+        'Room 205 occupancy mismatch requires housekeeping verification.',
+      ],
+    },
+  });
+
+  const res29 = await generateHandover(
+    { hotel: raw.hotel, events: raw.events, proseText: prose, morningDate: '2026-05-29' },
+    { synthesizer: paranoidSynth },
+  );
+
+  // Zero false-positive prompt-injection warnings on May 29 (evt_0026 is May 30)
+  assert.equal(
+    res29.warnings.some((w) => /instruction|prompt injection/i.test(w)),
+    false,
+    `Unexpected false-positive injection warning on May 29: ${JSON.stringify(res29.warnings)}`,
+  );
+  // Legitimate non-injection warning is preserved
+  assert.ok(res29.warnings.some((w) => /Room 205 occupancy mismatch/i.test(w)));
 });

@@ -154,7 +154,12 @@ export async function generateHandover(
     });
 
     logStructured({
-      level: verified.droppedItems > 0 || injectionFindings.length > 0 ? 'warn' : 'info',
+      level:
+        verified.droppedItems > 0 ||
+        verified.autoSurfacedItems > 0 ||
+        injectionFindings.length > 0
+          ? 'warn'
+          : 'info',
       event: 'handover_generated',
       requestId,
       hotelId: req.hotel.id,
@@ -174,9 +179,11 @@ export async function generateHandover(
       why:
         verified.droppedItems > 0
           ? `dropped_${verified.droppedItems}_ungrounded_items`
-          : verified.stateCorrections > 0
-            ? `corrected_${verified.stateCorrections}_temporal_states`
-            : 'ok',
+          : verified.autoSurfacedItems > 0
+            ? `auto_surfaced_${verified.autoSurfacedItems}_uncovered_sources`
+            : verified.stateCorrections > 0
+              ? `corrected_${verified.stateCorrections}_temporal_states`
+              : 'ok',
     });
 
     return verified.response;

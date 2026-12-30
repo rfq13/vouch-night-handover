@@ -72,3 +72,12 @@ Running unattended across hundreds of hotels means an LLM cannot be trusted on i
 ## 6. One Thing That Surprised Me
 
 How subtly **prompt examples themselves can become a grounding bug**: even with a strict deterministic `07:00` cutoff that excluded `evt_0019` from the May 29 payload, a single illustrative phrase in the system prompt (`"48-hour reporting deadline"`) bled into the May 29 handover as if it were a grounded fact from May 26–29. Separately, watching our deterministic temporal verifier actually catch and auto-correct a real Gemini state slip on the very first live May 30 run (`why: "corrected_1_temporal_states"`) reinforced why post-LLM deterministic invariants are non-negotiable in production.
+
+---
+
+## 7. Post-Evaluation Hardening (Recall / Coverage & False-Positive Warning Gate)
+
+Following external evaluation feedback, two additional deterministic invariants were added to `lib/verifier.ts` and `lib/security.ts`:
+
+1. **Deterministic Recall / Source-Coverage Gate (`isSafeToOmitSource`):** Previously, `verifier.ts` enforced *precision* (every output item cites a valid source ID) but not *recall* (every operational input entry is accounted for). An unverified written-log complaint (e.g., upper-floor Wi-Fi dropouts where relief staff *"assumed it sorted itself out"*) could be silently dropped by the LLM. Now, any eligible unresolved/pending/tonight event or operational prose chunk not cited in `items` is deterministically auto-surfaced with `flag: "coverage_guard"` and an explicit `Coverage guard` warning — guaranteeing no log entry disappears silently.
+2. **Strict Deterministic Gating for Prompt-Injection Warnings (`isInjectionWarningText`):** On clean shifts where `detectPromptInjections` finds zero embedded instructions (e.g., `2026-05-29` before `evt_0026`), precautionary LLM-generated warnings claiming a hidden instruction exists are deterministically stripped, eliminating false-positive security warnings while preserving real injection warnings when payloads are present.
