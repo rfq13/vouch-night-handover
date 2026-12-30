@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { HandoverResponse, InternalSource } from './types.ts';
 import { computeShiftWindow, parseStrictTimestampMs, validateHandoverRequest } from './validation.ts';
 import { parseProseLog } from './proseParser.ts';
-import { detectPromptInjections } from './security.ts';
+import { detectAmbiguousRelativeDates, detectPromptInjections } from './security.ts';
 import { defaultGeminiSynthesizer, type SynthesizerFn } from './synthesizer.ts';
 import { verifyAndAssembleHandover } from './verifier.ts';
 import { logStructured } from './logger.ts';
@@ -99,8 +99,12 @@ export async function generateHandover(
     return response;
   }
 
-  // 5. Scan for untrusted prompt-injection payloads deterministically
+  // 5. Scan deterministically for untrusted prompt-injection payloads & ambiguous after-midnight relative dates
   const injectionFindings = detectPromptInjections(eligibleSourcesList);
+  const ambiguousDates = detectAmbiguousRelativeDates(eligibleSourcesList);
+  for (const amb of ambiguousDates) {
+    preWarnings.push(amb.warning);
+  }
 
   const eligibleMap = new Map<string, InternalSource>();
   for (const src of eligibleSourcesList) {

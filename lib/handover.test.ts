@@ -5,7 +5,7 @@ import test from 'node:test';
 import { generateHandover } from './handoverService.ts';
 import { computeShiftWindow, ValidationError } from './validation.ts';
 import { inferMorningDateFromHeader, parseProseLog } from './proseParser.ts';
-import { detectPromptInjections } from './security.ts';
+import { detectAmbiguousRelativeDates, detectPromptInjections } from './security.ts';
 import { GenerationIntegrityError } from './verifier.ts';
 import { GenerationError, type SynthesizerFn } from './synthesizer.ts';
 
@@ -306,4 +306,32 @@ test('detectPromptInjections flags embedded HTML/XSS harmlessly while preserving
     },
   );
   assert.equal(okRes.sources.evt_xss.text, xssDesc);
+});
+
+test('detectAmbiguousRelativeDates flags post-midnight "tomorrow morning" but not pre-midnight entries', () => {
+  const afterMidnight = detectAmbiguousRelativeDates([
+    {
+      id: 'evt_0014',
+      format: 'event',
+      timestamp: '2026-05-30T00:45:00+08:00',
+      text: 'Guest checks out tomorrow morning. Deposit never collected.',
+      epochMs: Date.parse('2026-05-30T00:45:00+08:00'),
+      bucket: 'tonight',
+    },
+  ]);
+  assert.equal(afterMidnight.length, 1);
+  assert.equal(afterMidnight[0].sourceId, 'evt_0014');
+  assert.match(afterMidnight[0].warning, /ambiguous relative date/i);
+
+  const beforeMidnight = detectAmbiguousRelativeDates([
+    {
+      id: 'evt_pre',
+      format: 'event',
+      timestamp: '2026-05-29T23:30:00+08:00',
+      text: 'Guest checks out tomorrow morning.',
+      epochMs: Date.parse('2026-05-29T23:30:00+08:00'),
+      bucket: 'tonight',
+    },
+  ]);
+  assert.equal(beforeMidnight.length, 0);
 });
