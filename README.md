@@ -27,12 +27,15 @@ Open `http://localhost:3000` to use the morning manager browser view, or call `P
   - `405 Method Not Allowed` on `GET /handover`.
   - `502` / `503` on upstream model failure or post-generation integrity violation (never masquerades as an empty `200 OK` handover).
 
+## Live Deployment
+
+- **Browser View:** https://vouch-night-handover-amber.vercel.app
+- **API Endpoint:** `POST https://vouch-night-handover-amber.vercel.app/handover`
+
 ## Sample `curl` Command
 
-Replace `<BASE_URL>` with the deployed URL (or `http://localhost:3000`):
-
 ```bash
-curl -sS -X POST "<BASE_URL>/handover" \
+curl -sS -X POST "https://vouch-night-handover-amber.vercel.app/handover" \
   -H "Content-Type: application/json" \
   -d '{
     "hotel": { "id": "lumen-sg", "name": "Lumen Boutique Hotel", "timezone": "+08:00" },
@@ -60,7 +63,7 @@ const fs = require("fs");
 const ev = JSON.parse(fs.readFileSync("data/events.json","utf8"));
 const proseText = fs.readFileSync("data/night-logs.md","utf8");
 process.stdout.write(JSON.stringify({ hotel: ev.hotel, events: ev.events, proseText, morningDate: "2026-05-30" }));
-' | curl -sS -X POST "<BASE_URL>/handover" -H "Content-Type: application/json" --data-binary @-
+' | curl -sS -X POST "https://vouch-night-handover-amber.vercel.app/handover" -H "Content-Type: application/json" --data-binary @-
 ```
 
 ## Key Documentation

@@ -118,7 +118,8 @@ function buildUserPrompt(input: SynthesizeInput): string {
 }
 
 export const defaultGeminiSynthesizer: SynthesizerFn = async (input) => {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  const rawKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+  const apiKey = rawKey.replace(/^\uFEFF/, '').trim();
   if (!apiKey) {
     throw new GenerationError(
       'Model API key is not configured on the server.',
